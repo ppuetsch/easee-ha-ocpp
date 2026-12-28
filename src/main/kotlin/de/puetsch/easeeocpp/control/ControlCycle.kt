@@ -2,7 +2,6 @@ package de.puetsch.easeeocpp.control
 
 import de.puetsch.easeeocpp.config.AppProperties
 import de.puetsch.easeeocpp.domain.CurrentAllocator
-import de.puetsch.easeeocpp.domain.EligibilityPolicy
 import de.puetsch.easeeocpp.domain.PauseHysteresis
 import de.puetsch.easeeocpp.domain.PhaseVoltageEvaluator
 import de.puetsch.easeeocpp.domain.SurplusCalculator
@@ -16,7 +15,7 @@ import de.puetsch.easeeocpp.domain.model.SurplusInputs
 import org.springframework.stereotype.Component
 import java.time.Instant
 
-/** Verteilungsmodus, wenn nur ein Charger berechtigt ist; bekommt dann den gesamten Strom. */
+/** Verteilungsmodus, wenn nur ein Auto angesteckt ist; sein Charger bekommt dann den gesamten Strom. */
 const val SINGLE_CHARGER_MODE = "SINGLE_CHARGER"
 
 data class ControlEvaluation(
@@ -32,13 +31,11 @@ data class ControlEvaluation(
 class ControlCycle(
     private val surplusCalculator: SurplusCalculator,
     private val currentAllocator: CurrentAllocator,
-    private val eligibilityPolicy: EligibilityPolicy,
     private val phaseVoltageEvaluator: PhaseVoltageEvaluator,
     private val pauseHysteresis: PauseHysteresis,
     private val properties: AppProperties,
 ) {
     private val priorityChargerSelector = PriorityChargerSelector(properties.control.pauseDelay)
-    private val stickyEligibility = StickyEligibility(eligibilityPolicy)
     private val priorityModeTracker = PriorityModeTracker(properties.control)
     private val chargerIds: List<ChargerId> = properties.chargers.map { it.id }
 
@@ -51,9 +48,9 @@ class ControlCycle(
         val inputs = readings.surplusInputs(evPower = snapshots.sumOf { it.power })
         val demand = demandFor(readings.settings, inputs)
         val activePriority = priorityChargerSelector.select(readings.settings.priorityCharger, now)
-        val eligible = eligibleChargers(snapshots, now)
-        val mode = priorityModeTracker.update(now, activePriority, eligible, snapshots, lastAppliedLimits)
-        val allocation = allocate(demand, activePriority, eligible, mode)
+        val pluggedIn = pluggedInChargers(snapshots)
+        val mode = priorityModeTracker.update(now, pluggedIn, snapshots, lastAppliedLimits)
+        val allocation = allocate(demand, activePriority, pluggedIn, mode)
         val decision = ControlDecision(
             decidedAt = now,
             phaseMode = demand.phaseMode,
@@ -65,19 +62,19 @@ class ControlCycle(
                 requestedPriority = readings.settings.priorityCharger,
                 activePriority = activePriority,
                 allocation = allocation,
-                distributionText = ControlReason.distributionText(eligible, mode, properties.control.priorityIdleAfter),
+                distributionText = ControlReason.distributionText(pluggedIn, mode),
             ),
-            allocationMode = allocationModeName(eligible.size, mode),
+            allocationMode = allocationModeName(pluggedIn.size, mode),
         )
         return ControlEvaluation(inputs, decision)
     }
 
-    private fun eligibleChargers(snapshots: List<ChargerSnapshot>, now: Instant): Set<ChargerId> =
+    private fun pluggedInChargers(snapshots: List<ChargerSnapshot>): Set<ChargerId> =
         snapshots
-            .filter { stickyEligibility.isEligible(it, now) }
+            .filter { it.hasVehiclePluggedIn() }
             .mapTo(mutableSetOf()) { it.chargerId }
 
-    private fun allocationModeName(eligibleCount: Int, mode: AllocationMode): String? = when (eligibleCount) {
+    private fun allocationModeName(pluggedInCount: Int, mode: AllocationMode): String? = when (pluggedInCount) {
         0 -> null
         1 -> SINGLE_CHARGER_MODE
         else -> mode.name
@@ -111,14 +108,13 @@ class ControlCycle(
     private fun allocate(
         demand: ControlDemand,
         activePriority: ChargerId,
-        eligible: Set<ChargerId>,
+        pluggedIn: Set<ChargerId>,
         mode: AllocationMode,
     ): AllocationResult = currentAllocator.allocate(
         totalCurrent = demand.totalCurrent,
-        phaseMode = demand.phaseMode,
         priorityCharger = activePriority,
         chargerIds = chargerIds,
-        eligible = eligible,
+        pluggedIn = pluggedIn,
         sharedMode = mode == AllocationMode.SHARED,
     )
 

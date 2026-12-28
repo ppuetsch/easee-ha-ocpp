@@ -2,7 +2,6 @@ package de.puetsch.easeeocpp.control
 
 import de.puetsch.easeeocpp.config.AppProperties
 import de.puetsch.easeeocpp.domain.CurrentAllocator
-import de.puetsch.easeeocpp.domain.EligibilityPolicy
 import de.puetsch.easeeocpp.domain.PauseHysteresis
 import de.puetsch.easeeocpp.domain.PhaseVoltageEvaluator
 import de.puetsch.easeeocpp.domain.SurplusCalculator
@@ -18,9 +17,6 @@ class ControlConfiguration {
 
     @Bean
     fun currentAllocator(properties: AppProperties): CurrentAllocator = CurrentAllocator(properties.control)
-
-    @Bean
-    fun eligibilityPolicy(properties: AppProperties): EligibilityPolicy = EligibilityPolicy(properties.control)
 
     @Bean
     fun phaseVoltageEvaluator(): PhaseVoltageEvaluator = PhaseVoltageEvaluator()

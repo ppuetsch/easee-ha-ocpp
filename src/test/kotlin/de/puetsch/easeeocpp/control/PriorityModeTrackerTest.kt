@@ -4,152 +4,119 @@ import de.puetsch.easeeocpp.config.ControlProperties
 import de.puetsch.easeeocpp.domain.model.Ampere
 import de.puetsch.easeeocpp.domain.model.ChargerId
 import de.puetsch.easeeocpp.domain.model.ChargerSnapshot
+import de.puetsch.easeeocpp.domain.model.ChargerStatus
 import io.qameta.allure.Epic
 import io.qameta.allure.Feature
 import io.qameta.allure.Story
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
-import java.time.Instant
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 
 @Epic("Regelung")
 @Feature("Verteilungsmodus")
 class PriorityModeTrackerTest {
 
     private val tracker = PriorityModeTracker(ControlProperties())
-    private val prio: ChargerId = MULTONNEN_ID
-    private val other: ChargerId = EINGANGSSEITE_ID
-    private val bothEligible = setOf(prio, other)
-    private val prioLimitSet: Map<ChargerId, Ampere> = mapOf(prio to 10)
+    private val bothLimitsSet: Map<ChargerId, Ampere> = mapOf(MULTONNEN_ID to 16, EINGANGSSEITE_ID to 16)
 
-    @Test
-    @Story("Leerlauf-Zeit")
-    fun `prio charger idle for 1 min 59 s keeps the prioritized mode`() {
-        val start = CONTROL_START
+    @ParameterizedTest
+    @ValueSource(strings = [MULTONNEN_ID, EINGANGSSEITE_ID])
+    @Story("Ein Auto lädt nicht")
+    fun `either charger idle for 2 min switches to shared`(idleCharger: ChargerId) {
+        val oneIdle = oneIdle(idleCharger)
+        update(0, oneIdle)
 
-        val mode = updateAt(start.plusSeconds(0), idle = true)
-        val almostTwoMinutes = updateAt(start.plusSeconds(119), idle = true)
-
-        assertEquals(AllocationMode.PRIORITIZED, mode)
-        assertEquals(AllocationMode.PRIORITIZED, almostTwoMinutes)
+        assertEquals(AllocationMode.PRIORITIZED, update(119, oneIdle))
+        assertEquals(AllocationMode.SHARED, update(120, oneIdle))
     }
 
     @Test
-    @Story("Leerlauf-Zeit")
-    fun `prio charger idle for exactly 2 min switches to shared`() {
-        updateAt(CONTROL_START, idle = true)
+    @Story("Ein Auto lädt nicht")
+    fun `a short charge restarts the idle time`() {
+        update(0, oneIdle(MULTONNEN_ID))
+        update(60, bothCharging())
+        update(61, oneIdle(MULTONNEN_ID))
 
-        val mode = updateAt(CONTROL_START.plusSeconds(120), idle = true)
-
-        assertEquals(AllocationMode.SHARED, mode)
+        assertEquals(AllocationMode.PRIORITIZED, update(61 + 119, oneIdle(MULTONNEN_ID)))
+        assertEquals(AllocationMode.SHARED, update(61 + 120, oneIdle(MULTONNEN_ID)))
     }
 
     @Test
-    @Story("Leerlauf-Zeit")
-    fun `charging power of at least 100 W resets the idle timer`() {
-        updateAt(CONTROL_START, idle = true)
-        updateAt(CONTROL_START.plusSeconds(60), idle = false)
+    @Story("Ein Auto lädt nicht")
+    fun `a charger without a set limit never counts as idle`() {
+        val onlyPrioLimit = mapOf(MULTONNEN_ID to 16, EINGANGSSEITE_ID to 0)
+        update(0, oneIdle(EINGANGSSEITE_ID), limits = onlyPrioLimit)
 
-        val restartedIdle = updateAt(CONTROL_START.plusSeconds(61), idle = true)
-        val stillBeforeTwoMinutesAfterRestart = updateAt(CONTROL_START.plusSeconds(61 + 119), idle = true)
-        val twoMinutesAfterRestart = updateAt(CONTROL_START.plusSeconds(61 + 120), idle = true)
-
-        assertEquals(AllocationMode.PRIORITIZED, restartedIdle)
-        assertEquals(AllocationMode.PRIORITIZED, stillBeforeTwoMinutesAfterRestart)
-        assertEquals(AllocationMode.SHARED, twoMinutesAfterRestart)
+        assertEquals(AllocationMode.PRIORITIZED, update(600, oneIdle(EINGANGSSEITE_ID), limits = onlyPrioLimit))
     }
 
     @Test
-    @Story("Leerlauf-Zeit")
-    fun `exactly 100 W counts as charging and does not start the idle timer`() {
-        val mode = updateAt(CONTROL_START, idle = false, prioPower = 100.0)
-        val later = updateAt(CONTROL_START.plusSeconds(600), idle = false, prioPower = 100.0)
+    @Story("Ein Auto lädt nicht")
+    fun `a full vehicle stays in shared mode without flapping`() {
+        update(0, oneIdle(EINGANGSSEITE_ID))
 
-        assertEquals(AllocationMode.PRIORITIZED, mode)
-        assertEquals(AllocationMode.PRIORITIZED, later)
+        val modes = (120L..7200L step 5).map { update(it, oneIdle(EINGANGSSEITE_ID)) }
+
+        assertEquals(setOf(AllocationMode.SHARED), modes.toSet())
     }
 
     @Test
-    @Story("Leerlauf-Zeit")
-    fun `without a set limit the prio charger never counts as idle`() {
-        val limitBelowMinimum = mapOf(prio to 5)
-        val idleSnapshots = snapshots(prioPower = 0.0)
-        tracker.update(CONTROL_START, prio, bothEligible, idleSnapshots, limitBelowMinimum)
+    @Story("Beide laden")
+    fun `charging status ends shared mode before the meter reports any power`() {
+        update(0, oneIdle(EINGANGSSEITE_ID))
+        update(120, oneIdle(EINGANGSSEITE_ID))
 
-        val mode = tracker.update(CONTROL_START.plusSeconds(600), prio, bothEligible, idleSnapshots, limitBelowMinimum)
+        val justStarted = listOf(charging(MULTONNEN_ID), chargerSnapshot(EINGANGSSEITE_ID, status = ChargerStatus.CHARGING, power = 0.0))
 
-        assertEquals(AllocationMode.PRIORITIZED, mode)
+        assertEquals(AllocationMode.PRIORITIZED, update(121, justStarted))
     }
 
     @Test
-    @Story("Zurück zu priorisiert")
-    fun `shared mode returns to prioritized only when both chargers draw at least 100 W`() {
-        updateAt(CONTROL_START, idle = true)
-        updateAt(CONTROL_START.plusSeconds(120), idle = true)
+    @Story("Beide laden")
+    fun `power of 100 W ends shared mode even if the status lags behind`() {
+        update(0, oneIdle(EINGANGSSEITE_ID))
+        update(120, oneIdle(EINGANGSSEITE_ID))
 
-        val onlyOtherCharging = updateAt(CONTROL_START.plusSeconds(130), idle = true, otherPower = 500.0)
-        val bothCharging = updateAt(CONTROL_START.plusSeconds(140), idle = false, prioPower = 500.0, otherPower = 500.0)
+        val drawingPower = listOf(charging(MULTONNEN_ID), idle(EINGANGSSEITE_ID, power = 100.0))
 
-        assertEquals(AllocationMode.SHARED, onlyOtherCharging)
-        assertEquals(AllocationMode.PRIORITIZED, bothCharging)
-    }
-
-    @Test
-    @Story("Zurück zu priorisiert")
-    fun `shared mode is left when only one charger is still plugged in`() {
-        updateAt(CONTROL_START, idle = true)
-        updateAt(CONTROL_START.plusSeconds(120), idle = true)
-
-        val mode = tracker.update(
-            CONTROL_START.plusSeconds(130),
-            prio,
-            setOf(other),
-            snapshots(prioPower = 0.0),
-            prioLimitSet,
-        )
-
-        assertEquals(AllocationMode.PRIORITIZED, mode)
+        assertEquals(AllocationMode.PRIORITIZED, update(121, drawingPower))
     }
 
     @Test
     @Story("Wechsel der Anzahl")
-    fun `a change of the eligible count restarts the idle timer from zero`() {
-        updateAt(CONTROL_START, idle = true)
-        tracker.update(CONTROL_START.plusSeconds(60), prio, setOf(prio), snapshots(prioPower = 0.0), prioLimitSet)
+    fun `unplugging one vehicle restarts the idle time from zero`() {
+        update(0, oneIdle(MULTONNEN_ID))
+        update(60, oneIdle(MULTONNEN_ID), pluggedIn = setOf(MULTONNEN_ID))
+        update(90, oneIdle(MULTONNEN_ID))
 
-        val reconnected = updateAt(CONTROL_START.plusSeconds(90), idle = true)
-        val beforeFreshTwoMinutes = updateAt(CONTROL_START.plusSeconds(90 + 119), idle = true)
-        val afterFreshTwoMinutes = updateAt(CONTROL_START.plusSeconds(90 + 120), idle = true)
-
-        assertEquals(AllocationMode.PRIORITIZED, reconnected)
-        assertEquals(AllocationMode.PRIORITIZED, beforeFreshTwoMinutes)
-        assertEquals(AllocationMode.SHARED, afterFreshTwoMinutes)
+        assertEquals(AllocationMode.PRIORITIZED, update(90 + 119, oneIdle(MULTONNEN_ID)))
+        assertEquals(AllocationMode.SHARED, update(90 + 120, oneIdle(MULTONNEN_ID)))
     }
 
     @Test
     @Story("Wechsel der Anzahl")
-    fun `no eligible charger keeps the prioritized mode`() {
-        updateAt(CONTROL_START, idle = true)
+    fun `shared mode is left when only one vehicle is still plugged in`() {
+        update(0, oneIdle(MULTONNEN_ID))
+        update(120, oneIdle(MULTONNEN_ID))
 
-        val mode = tracker.update(CONTROL_START.plusSeconds(300), prio, emptySet(), snapshots(prioPower = 0.0), prioLimitSet)
-
-        assertEquals(AllocationMode.PRIORITIZED, mode)
+        assertEquals(AllocationMode.PRIORITIZED, update(130, oneIdle(MULTONNEN_ID), pluggedIn = setOf(EINGANGSSEITE_ID)))
     }
 
-    private fun updateAt(
-        now: Instant,
-        idle: Boolean,
-        prioPower: Double = if (idle) 0.0 else 500.0,
-        otherPower: Double = 0.0,
-    ): AllocationMode = tracker.update(
-        now = now,
-        priorityCharger = prio,
-        eligible = bothEligible,
-        snapshots = snapshots(prioPower, otherPower),
-        lastAppliedLimits = prioLimitSet,
-    )
+    private fun update(
+        second: Long,
+        snapshots: List<ChargerSnapshot>,
+        pluggedIn: Set<ChargerId> = setOf(MULTONNEN_ID, EINGANGSSEITE_ID),
+        limits: Map<ChargerId, Ampere> = bothLimitsSet,
+    ): AllocationMode = tracker.update(CONTROL_START.plusSeconds(second), pluggedIn, snapshots, limits)
 
-    private fun snapshots(prioPower: Double, otherPower: Double = 0.0): List<ChargerSnapshot> = listOf(
-        chargerSnapshot(prio, power = prioPower),
-        chargerSnapshot(other, power = otherPower),
-    )
+    private fun bothCharging(): List<ChargerSnapshot> = listOf(charging(MULTONNEN_ID), charging(EINGANGSSEITE_ID))
+
+    private fun oneIdle(idleCharger: ChargerId): List<ChargerSnapshot> =
+        listOf(MULTONNEN_ID, EINGANGSSEITE_ID).map { if (it == idleCharger) idle(it) else charging(it) }
+
+    private fun charging(chargerId: ChargerId): ChargerSnapshot = chargerSnapshot(chargerId, power = 3500.0)
+
+    private fun idle(chargerId: ChargerId, power: Double = 0.0): ChargerSnapshot =
+        chargerSnapshot(chargerId, status = ChargerStatus.SUSPENDED_EV, power = power)
 }

@@ -5,34 +5,32 @@ import de.puetsch.easeeocpp.domain.model.AllocationResult
 import de.puetsch.easeeocpp.domain.model.Ampere
 import de.puetsch.easeeocpp.domain.model.ChargerId
 import de.puetsch.easeeocpp.domain.model.ChargerLimit
-import de.puetsch.easeeocpp.domain.model.PhaseMode
 
 private const val CHARGERS_NEEDING_MINIMUM_FOR_REBALANCE = 2
 
 /**
  * Verteilt den Gesamtstrom auf zwei Charger.
- * - Ein eligibler Charger bekommt den Gesamtstrom, gekappt auf seine Phasen-Obergrenze (Prio-Konfiguration egal).
- * - Zwei eligible, priorisiert: der Prio-Charger bekommt bis zu seiner Obergrenze, der Rest geht an den anderen.
- * - Zwei eligible, geteilt: beide bekommen den Gesamtstrom als Limit, jeweils gekappt. Die Regelung über die
- *   Netzmessung gleicht die Summe aus; die Circuit-Grenze gilt dann pro Charger, nicht für die Summe.
+ * - Ein Auto angesteckt: sein Charger bekommt den Gesamtstrom bis zur Circuit-Grenze.
+ * - Zwei Autos angesteckt, höchstens eines lädt (sharedMode): beide Charger bekommen den Gesamtstrom als Limit.
+ *   So kann das ladende Auto alles nutzen, und das andere jederzeit wieder anfangen.
+ * - Zwei Autos angesteckt, beide laden: erst der Prio-Charger bis zu seiner Obergrenze, der Rest geht an den
+ *   anderen. Zusammen bleiben sie unter der Circuit-Grenze.
  * Ausgelegt auf genau zwei Charger (der "andere" ist der erste nicht-prioritäre Charger).
  */
 class CurrentAllocator(private val properties: ControlProperties) {
 
     fun allocate(
         totalCurrent: Ampere,
-        phaseMode: PhaseMode,
         priorityCharger: ChargerId,
         chargerIds: List<ChargerId>,
-        eligible: Set<ChargerId>,
+        pluggedIn: Set<ChargerId>,
         sharedMode: Boolean,
     ): AllocationResult {
         val otherCharger = chargerIds.firstOrNull { it != priorityCharger }
         val split = split(
             total = distributableCurrent(totalCurrent),
-            priorityCap = priorityCap(phaseMode),
-            priorityEligible = priorityCharger in eligible,
-            otherEligible = otherCharger != null && otherCharger in eligible,
+            priorityPluggedIn = priorityCharger in pluggedIn,
+            otherPluggedIn = otherCharger != null && otherCharger in pluggedIn,
             sharedMode = sharedMode,
         )
         val limits = chargerIds.map { chargerId ->
@@ -42,10 +40,7 @@ class CurrentAllocator(private val properties: ControlProperties) {
     }
 
     private fun distributableCurrent(totalCurrent: Ampere): Ampere =
-        totalCurrent.coerceIn(0, properties.circuitMaxCurrentPerPhase)
-
-    private fun priorityCap(phaseMode: PhaseMode): Ampere =
-        if (phaseMode == PhaseMode.ONE) properties.priorityCapOnePhase else properties.priorityCapThreePhases
+        belowMinimumToZero(totalCurrent.coerceIn(0, properties.circuitMaxCurrentPerPhase))
 
     private fun currentFor(
         chargerId: ChargerId,
@@ -60,30 +55,27 @@ class CurrentAllocator(private val properties: ControlProperties) {
 
     private fun split(
         total: Ampere,
-        priorityCap: Ampere,
-        priorityEligible: Boolean,
-        otherEligible: Boolean,
+        priorityPluggedIn: Boolean,
+        otherPluggedIn: Boolean,
         sharedMode: Boolean,
     ): CurrentSplit = when {
-        !priorityEligible && !otherEligible -> CurrentSplit(priority = 0, other = 0)
-        !priorityEligible -> CurrentSplit(priority = 0, other = cappedOrZero(total, priorityCap))
-        !otherEligible -> CurrentSplit(priority = cappedOrZero(total, priorityCap), other = 0)
-        sharedMode -> sharedSplit(total, priorityCap)
-        else -> prioritizedSplit(total, priorityCap)
+        priorityPluggedIn && otherPluggedIn && !sharedMode -> prioritizedSplit(total)
+        else -> CurrentSplit(
+            priority = if (priorityPluggedIn) total else 0,
+            other = if (otherPluggedIn) total else 0,
+        )
     }
 
-    private fun sharedSplit(total: Ampere, priorityCap: Ampere): CurrentSplit {
-        val eachCharger = cappedOrZero(total, priorityCap)
-        return CurrentSplit(priority = eachCharger, other = eachCharger)
-    }
-
-    private fun prioritizedSplit(total: Ampere, priorityCap: Ampere): CurrentSplit {
-        val priority = cappedOrZero(total, priorityCap)
+    private fun prioritizedSplit(total: Ampere): CurrentSplit {
+        val priority = minOf(total, properties.maxCurrentWhenBothCharging)
         val rest = total - priority
         if (shouldRebalanceForMinCurrent(total, rest)) {
             return CurrentSplit(priority = total - properties.minChargeCurrent, other = properties.minChargeCurrent)
         }
-        return CurrentSplit(priority = priority, other = cappedOrZero(rest, priorityCap))
+        return CurrentSplit(
+            priority = priority,
+            other = belowMinimumToZero(minOf(rest, properties.maxCurrentWhenBothCharging)),
+        )
     }
 
     /**
@@ -94,10 +86,6 @@ class CurrentAllocator(private val properties: ControlProperties) {
         properties.allowRebalanceForMinCurrent &&
             rest < properties.minChargeCurrent &&
             total >= CHARGERS_NEEDING_MINIMUM_FOR_REBALANCE * properties.minChargeCurrent
-
-    /** Beide Charger hängen an derselben Phasen-Konfiguration, daher gilt für beide dieselbe Obergrenze. */
-    private fun cappedOrZero(amount: Ampere, priorityCap: Ampere): Ampere =
-        belowMinimumToZero(minOf(amount, priorityCap))
 
     private fun belowMinimumToZero(amount: Ampere): Ampere =
         if (amount < properties.minChargeCurrent) 0 else amount

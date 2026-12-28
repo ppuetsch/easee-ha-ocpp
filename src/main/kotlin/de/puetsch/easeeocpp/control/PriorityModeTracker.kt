@@ -4,6 +4,7 @@ import de.puetsch.easeeocpp.config.ControlProperties
 import de.puetsch.easeeocpp.domain.model.Ampere
 import de.puetsch.easeeocpp.domain.model.ChargerId
 import de.puetsch.easeeocpp.domain.model.ChargerSnapshot
+import de.puetsch.easeeocpp.domain.model.ChargerStatus
 import java.time.Duration
 import java.time.Instant
 
@@ -12,69 +13,58 @@ enum class AllocationMode { PRIORITIZED, SHARED }
 private const val CHARGERS_FOR_SHARING = 2
 
 /**
- * Entscheidet, ob der Prio-Charger den Strom allein bekommt (PRIORITIZED) oder ob beide Charger den Gesamtstrom
- * bekommen (SHARED). Zieht der Prio-Charger trotz gesetztem Limit so lange nichts, dass der andere ungenutzt
- * wartet, wird geteilt. Zurück zu PRIORITIZED, sobald beide wirklich laden oder nicht mehr beide berechtigt sind.
+ * Entscheidet bei zwei angesteckten Autos, ob beide Charger sich den Strom teilen müssen (PRIORITIZED) oder ob
+ * höchstens ein Auto lädt und beide Charger den Gesamtstrom bekommen (SHARED). Zieht eines der Autos trotz
+ * gesetztem Limit lange genug nichts, wird es SHARED. Sobald beide laden, gilt sofort wieder PRIORITIZED,
+ * damit die Autos zusammen nicht über die Circuit-Grenze kommen.
  *
  * Die Zeit kommt als Parameter aus dem injizierten Clock des Zyklus. Nicht thread-safe: ein Zyklus pro Zeit.
  */
 class PriorityModeTracker(private val properties: ControlProperties) {
 
     private var mode = AllocationMode.PRIORITIZED
-    private var idleSince: Instant? = null
+    private val idleSince = mutableMapOf<ChargerId, Instant>()
 
     fun update(
         now: Instant,
-        priorityCharger: ChargerId,
-        eligible: Set<ChargerId>,
+        pluggedIn: Set<ChargerId>,
         snapshots: List<ChargerSnapshot>,
         lastAppliedLimits: Map<ChargerId, Ampere>,
     ): AllocationMode {
-        if (eligible.size != CHARGERS_FOR_SHARING) return reset()
-        mode = when (mode) {
-            AllocationMode.PRIORITIZED -> nextAfterPrioritized(now, priorityCharger, snapshots, lastAppliedLimits)
-            AllocationMode.SHARED -> nextAfterShared(eligible, snapshots)
+        if (pluggedIn.size != CHARGERS_FOR_SHARING) return reset()
+        val candidates = snapshots.filter { it.chargerId in pluggedIn }
+        trackIdleTimes(now, candidates, lastAppliedLimits)
+        mode = when {
+            candidates.all { isCharging(it) } -> AllocationMode.PRIORITIZED
+            candidates.any { hasBeenIdleLongEnough(it, now) } -> AllocationMode.SHARED
+            else -> mode
         }
         return mode
     }
 
     private fun reset(): AllocationMode {
         mode = AllocationMode.PRIORITIZED
-        idleSince = null
+        idleSince.clear()
         return mode
     }
 
-    private fun nextAfterPrioritized(
-        now: Instant,
-        priorityCharger: ChargerId,
-        snapshots: List<ChargerSnapshot>,
-        lastAppliedLimits: Map<ChargerId, Ampere>,
-    ): AllocationMode {
-        if (!isIdleWithLimit(priorityCharger, snapshots, lastAppliedLimits)) {
-            idleSince = null
-            return AllocationMode.PRIORITIZED
+    private fun trackIdleTimes(now: Instant, snapshots: List<ChargerSnapshot>, lastAppliedLimits: Map<ChargerId, Ampere>) {
+        snapshots.forEach { snapshot ->
+            val limitIsSet = (lastAppliedLimits[snapshot.chargerId] ?: 0) >= properties.minChargeCurrent
+            if (limitIsSet && !isCharging(snapshot)) {
+                idleSince.putIfAbsent(snapshot.chargerId, now)
+            } else {
+                idleSince.remove(snapshot.chargerId)
+            }
         }
-        val since = idleSince ?: now.also { idleSince = it }
-        if (Duration.between(since, now) < properties.priorityIdleAfter) return AllocationMode.PRIORITIZED
-        idleSince = null
-        return AllocationMode.SHARED
     }
 
-    private fun nextAfterShared(eligible: Set<ChargerId>, snapshots: List<ChargerSnapshot>): AllocationMode =
-        if (eligible.all { isCharging(powerOf(it, snapshots)) }) AllocationMode.PRIORITIZED else AllocationMode.SHARED
-
-    /** Das Limit ist gesetzt, der Prio-Charger zieht aber unter der Schwelle: genau das ist der Leerlauf. */
-    private fun isIdleWithLimit(
-        priorityCharger: ChargerId,
-        snapshots: List<ChargerSnapshot>,
-        lastAppliedLimits: Map<ChargerId, Ampere>,
-    ): Boolean {
-        val limitIsSet = (lastAppliedLimits[priorityCharger] ?: 0) >= properties.minChargeCurrent
-        return limitIsSet && !isCharging(powerOf(priorityCharger, snapshots))
+    private fun hasBeenIdleLongEnough(snapshot: ChargerSnapshot, now: Instant): Boolean {
+        val since = idleSince[snapshot.chargerId] ?: return false
+        return Duration.between(since, now) >= properties.idleAfter
     }
 
-    private fun isCharging(power: Double): Boolean = power >= properties.idlePowerThreshold
-
-    private fun powerOf(chargerId: ChargerId, snapshots: List<ChargerSnapshot>): Double =
-        snapshots.firstOrNull { it.chargerId == chargerId }?.power ?: 0.0
+    /** Der Status meldet ein anlaufendes Auto sofort, der Messwert erst bis zu 30 s später. */
+    private fun isCharging(snapshot: ChargerSnapshot): Boolean =
+        snapshot.status == ChargerStatus.CHARGING || snapshot.power >= properties.idlePowerThreshold
 }

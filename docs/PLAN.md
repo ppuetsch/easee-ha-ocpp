@@ -156,7 +156,7 @@ Coding-Stil (Nutzer-CLAUDE.md, auf Kotlin übertragen): kleine Funktionen auf ei
 - Easee-Token-Ablauf korrekt in UTC (Altskript-Bug nicht übernehmen).
 - Golden-Tests: tabellengetriebene Fälle aus dem Python-Verhalten (Python-Referenz-Harness in `src/test/resources/golden/`), gegen `SurplusCalculator` laufen lassen.
 - `numberPhases` im `ChargingSchedulePeriod` als Feature-Flag `ocpp.use-number-phases` (Default aus) zum Test am echten Charger.
-- Eligible-Regel verfeinert: Charger zählt als nicht eligible, wenn Status `SuspendedEV`/`Finishing` länger als `INELIGIBLE_AFTER` (Default 120 s) oder `Available`/`Unavailable`/`Faulted`. Hysterese: Pause (0 A) erst nach `PAUSE_DELAY` (Default 60 s) unter 6 A; Mindestdauer nach Prio-Wechsel. Rest < 6 A: Option `ALLOW_REBALANCE_FOR_MIN_CURRENT` (Default aus; dokumentiert).
+- (Überholt seit 12/2026, siehe README „Verteilung auf zwei Autos“.) Eligible-Regel verfeinert: Charger zählt als nicht eligible, wenn Status `SuspendedEV`/`Finishing` länger als `INELIGIBLE_AFTER` (Default 120 s) oder `Available`/`Unavailable`/`Faulted`. Hysterese: Pause (0 A) erst nach `PAUSE_DELAY` (Default 60 s) unter 6 A; Mindestdauer nach Prio-Wechsel. Rest < 6 A: Option `ALLOW_REBALANCE_FOR_MIN_CURRENT` (Default aus; dokumentiert).
 - Settle-Delay (30 s) **global**: währenddessen kein neuer Eingriff, Zyklus rechnet und zeigt weiter an.
 - Ladeleistung ohne MeterValues (keine Transaktion) = 0 W, nicht „nicht verfügbar"; `unit` (W/kW) beachten.
 

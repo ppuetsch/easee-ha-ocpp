@@ -42,7 +42,9 @@ data class ChargerSnapshot(
     val voltageL3: Double?,
     val lastMeterValueAt: Instant?,
     val statusSince: Instant?,
-)
+) {
+    fun hasVehiclePluggedIn(): Boolean = connected && status.hasVehiclePluggedIn()
+}
 
 data class ChargerLimit(val chargerId: ChargerId, val current: Ampere)
 
@@ -55,7 +57,7 @@ data class ControlDecision(
     val surplus: SurplusResult?,
     val phaseWithHighestVoltage: Int?,
     val reason: String,
-    /** Name des Verteilungsmodus: PRIORITIZED, SHARED oder SINGLE_CHARGER; null, wenn kein Charger berechtigt ist. */
+    /** Name des Verteilungsmodus: PRIORITIZED, SHARED oder SINGLE_CHARGER; null, wenn kein Auto angesteckt ist. */
     val allocationMode: String? = null,
 )
 

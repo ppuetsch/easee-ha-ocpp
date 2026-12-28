@@ -3,7 +3,6 @@ package de.puetsch.easeeocpp.control
 import de.puetsch.easeeocpp.config.AppProperties
 import de.puetsch.easeeocpp.config.ControlProperties
 import de.puetsch.easeeocpp.domain.CurrentAllocator
-import de.puetsch.easeeocpp.domain.EligibilityPolicy
 import de.puetsch.easeeocpp.domain.MutableClock
 import de.puetsch.easeeocpp.domain.PauseHysteresis
 import de.puetsch.easeeocpp.domain.PhaseVoltageEvaluator
@@ -150,7 +149,6 @@ class ControlHarness(historyFile: Path, control: ControlProperties = defaultCont
         val cycle = ControlCycle(
             surplusCalculator = SurplusCalculator(properties.control),
             currentAllocator = CurrentAllocator(properties.control),
-            eligibilityPolicy = EligibilityPolicy(properties.control),
             phaseVoltageEvaluator = PhaseVoltageEvaluator(),
             pauseHysteresis = PauseHysteresis(clock, properties.control),
             properties = properties,
